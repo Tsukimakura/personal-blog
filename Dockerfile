@@ -10,6 +10,7 @@ RUN npm ci
 FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+RUN npm run typecheck && npm run lint
 RUN npm run build
 
 FROM node:22-alpine AS runner

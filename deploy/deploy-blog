@@ -1,0 +1,55 @@
+#!/bin/bash
+set -euo pipefail
+export PATH=/usr/local/bin:/usr/bin:/bin
+umask 077
+cd /opt/blog
+
+repo=ghcr.io/tsukimakura/personal-blog
+current=blog-production:current
+previous=blog-production:previous
+compose=(docker compose -p blog -f /opt/blog/compose.yaml)
+
+if [[ ! ${SSH_ORIGINAL_COMMAND:-} =~ ^deploy\ (sha256:[0-9a-f]{64})$ ]]; then
+  echo "Expected deploy sha256:<digest>" >&2
+  exit 64
+fi
+target="$repo@${BASH_REMATCH[1]}"
+exec 9>"$HOME/blog-ghcr/deploy.lock"
+flock -w 30 9
+
+# Capture the running image ID even on the first migration from a local build.
+running=$("${compose[@]}" ps -q app)
+old=$(docker inspect --format '{{.Image}}' "$running")
+[[ $old =~ ^sha256:[0-9a-f]{64}$ ]]
+(
+  export DOCKER_CONFIG
+  DOCKER_CONFIG=$(mktemp -d)
+  trap 'rm -f "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG"' EXIT
+  docker login ghcr.io --username Tsukimakura --password-stdin
+  docker pull "$target"
+  docker logout ghcr.io
+)
+new=$(docker image inspect --format '{{.Id}}' "$target")
+[[ $new =~ ^sha256:[0-9a-f]{64}$ ]]
+
+activate() {
+  docker tag "$1" "$current" &&
+    "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 120 app
+}
+
+if [[ $old != "$new" ]]; then
+  docker tag "$old" "$previous"
+fi
+if ! activate "$new"; then
+  echo "Deployment failed, restoring $old" >&2
+  activate "$old" || { echo "Rollback failed" >&2; exit 2; }
+  exit 1
+fi
+
+# Only remove older digest references belonging to this package.
+docker image ls --digests --no-trunc --format '{{.ID}} {{.Repository}}@{{.Digest}}' "$repo" |
+while read -r id ref; do
+  if [[ $id != "$new" && $id != "$old" && $ref == "$repo@sha256:"* ]]; then
+    docker image rm "$ref" || echo "Retained $ref" >&2
+  fi
+done || echo "Image cleanup skipped" >&2

@@ -1,10 +1,9 @@
 services:
   app:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: blog-production:current
+    pull_policy: never
     restart: unless-stopped
-    env_file: .env
+    env_file: ${BLOG_ENV_FILE:-.env}
     environment:
       HOSTNAME: 0.0.0.0
     expose:
